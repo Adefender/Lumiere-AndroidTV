@@ -123,6 +123,8 @@ open class WebUiActivity : Activity(), ShellBridge.Delegate {
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                // A trailer's player is a frame of the page.
+                if (!request.isForMainFrame) return false
                 val uri = request.url
                 if (uri.host == "127.0.0.1" || uri.host == "localhost") return false
                 openExternal(uri)
@@ -357,29 +359,32 @@ open class WebUiActivity : Activity(), ShellBridge.Delegate {
             finish()
             return
         }
-        webView.evaluateJavascript("window.__androidBackBegin && window.__androidBackBegin()", null)
         val now = SystemClock.uptimeMillis()
         lastBackPress = now
-        // Scan code 1 (evdev KEY_ESC) so the page sees event.code === 'Escape', not just key.
-        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            webView.dispatchKeyEvent(
-                KeyEvent(now, now, action, KeyEvent.KEYCODE_ESCAPE, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 1)
-            )
-        }
-        main.postDelayed({
-            webView.evaluateJavascript("window.__androidBackEnd ? window.__androidBackEnd() : 'back'") { result ->
-                if (result == "\"exit\"") {
-                    val t = SystemClock.elapsedRealtime()
-                    if (t - lastExitBackPress < 2000) {
-                        player.pause()
-                        moveTaskToBack(true)
-                    } else {
-                        lastExitBackPress = t
-                        Toast.makeText(this, R.string.press_back_again, Toast.LENGTH_SHORT).show()
+        // The key only follows once the page is watching: it could overtake the script otherwise, and what it closed would
+        // go unnoticed.
+        webView.evaluateJavascript("window.__androidBackBegin && window.__androidBackBegin()") {
+            // Scan code 1 (evdev KEY_ESC) so the page sees event.code === 'Escape', not just key.
+            for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                webView.dispatchKeyEvent(
+                    KeyEvent(now, now, action, KeyEvent.KEYCODE_ESCAPE, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 1)
+                )
+            }
+            main.postDelayed({
+                webView.evaluateJavascript("window.__androidBackEnd ? window.__androidBackEnd() : 'back'") { result ->
+                    if (result == "\"exit\"") {
+                        val t = SystemClock.elapsedRealtime()
+                        if (t - lastExitBackPress < 2000) {
+                            player.pause()
+                            moveTaskToBack(true)
+                        } else {
+                            lastExitBackPress = t
+                            Toast.makeText(this, R.string.press_back_again, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-            }
-        }, BACK_CHECK_DELAY_MS)
+            }, BACK_CHECK_DELAY_MS)
+        }
     }
 
     // ------------------------------------------------------------------ lifecycle
