@@ -338,12 +338,13 @@ fun ChipButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     selected: Boolean = false,
+    focusedScale: Float = 1.05f,
 ) {
     Surface(
         onClick = onClick,
         modifier = modifier.height(36.dp),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = focusedScale),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) Palette.surfaceHigh else Palette.surface,
             contentColor = Palette.text,

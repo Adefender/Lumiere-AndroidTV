@@ -60,6 +60,14 @@ class MalPageTest {
         assertEquals("""{"status":"plan_to_watch"}""", MalPages.changes(null, MalListEntry(MalStatus.PLAN_TO_WATCH, 0, 0)).toString())
     }
 
+    @Test fun findsTheShow() {
+        fun page(more: String) = MalPages.parsePage(JSONObject("""{"malId":1,"url":"u","title":"T"$more}"""))
+        assertEquals("tt1:3:13", page(""","imdbId":"tt1","imdbSeason":3,"imdbOffset":12""").videoId)
+        // One entry for every season, and an older add-on.
+        assertNull(page(""","imdbId":"tt1","imdbSeason":"all","imdbOffset":0""").videoId)
+        assertNull(page("").imdbId)
+    }
+
     @Test fun findsYoutubeVideos() {
         for (url in listOf("https://youtu.be/dQw4w9WgXcQ?si=x", "https://www.youtube.com/watch?a=b&v=dQw4w9WgXcQ", "https://www.youtube.com/embed/dQw4w9WgXcQ?rel=0")) {
             assertEquals("dQw4w9WgXcQ", io.betterstremio.tv.ui.youtubeId(url))

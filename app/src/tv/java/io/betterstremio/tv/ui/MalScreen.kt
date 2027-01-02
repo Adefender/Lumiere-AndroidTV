@@ -10,6 +10,13 @@ import android.graphics.Shader
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.scrollBy
@@ -28,11 +35,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +52,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +67,8 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
@@ -80,7 +88,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
@@ -150,10 +157,15 @@ fun MalButton(target: MalTarget, onClick: () -> Unit, modifier: Modifier = Modif
 }
 
 private val Panel = Color(0x17FFFFFF)
-private val Star = Color(0xFFFFC107)
+internal val Star = Color(0xFFFFC107)
 private val PanelShape = RoundedCornerShape(10.dp)
 private val START = 32.dp
 private val END = 45.dp
+private val TOP = 32.dp
+private val BOTTOM = 36.dp
+
+/** Above and below a section, for the focused card that grows. */
+private val ROOM = 10.dp
 
 /** Sections scroll themselves to the top when they get the focus. */
 private object NoScroll : BringIntoViewSpec {
@@ -176,13 +188,15 @@ fun MalScreen(screen: Screen.MalPage) {
     var people by remember { mutableStateOf(MalPages.cachedPeople(screen.malId)) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
+    // The message stays meanwhile, so that its button keeps the focus.
+    var retrying by remember { mutableStateOf(false) }
 
     LaunchedEffect(source, attempt) {
         // At the start of the app the add-on may not be known yet.
         val from = source ?: return@LaunchedEffect
-        error = null
         // Also when it is cached, as the list entry may have changed.
         MalPages.load(from, screen.malId).onSuccess { page = it }.onFailure { if (page == null) error = it.message }
+        retrying = false
     }
     LaunchedEffect(attempt) { if (people == null) people = MalPages.loadPeople(screen.malId) }
 
@@ -190,11 +204,11 @@ fun MalScreen(screen: Screen.MalPage) {
         MalArt(screen.background)
         val current = page
         if (current != null) {
-            Page(current, people, screen.background, onEntry = { page = page?.copy(entry = it) })
+            Page(current, people, screen.background, screen.toShow, onEntry = { page = page?.copy(entry = it) })
         } else {
             // Stays until the button takes the focus: a button focused as it appears isn't drawn as focused.
             FocusHolder()
-            if (error != null) Failed(error.orEmpty()) { attempt++ } else CenteredMessage("Loading from MyAnimeList…")
+            if (error != null) Failed(if (retrying) "Trying again…" else error.orEmpty()) { retrying = true; attempt++ } else CenteredMessage("Loading from MyAnimeList…")
         }
     }
 }
@@ -217,32 +231,26 @@ private fun Failed(message: String, onRetry: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Page(page: MalPage, people: People?, background: String?, onEntry: (MalListEntry) -> Unit) {
+private fun Page(page: MalPage, people: People?, background: String?, toShow: Boolean, onEntry: (MalListEntry) -> Unit) {
     val nav = navigator()
-    val scope = rememberCoroutineScope()
     val memory = rememberFocusMemory()
-    // Prepares the next sections while the screen stands still, and keeps the last ones.
-    val list = rememberLazyListState(remember { LazyLayoutCacheWindow(1f, 1f) })
+    val scroll = rememberSectionScroll()
+    val padding = with(LocalDensity.current) { (TOP + BOTTOM - ROOM * 2).toPx() }
     var dialog by remember { mutableStateOf<MalDialog?>(null) }
 
-    fun open(link: MalLink, backdrop: String?) = nav.push(Screen.MalPage(link.malId, backdrop ?: link.picture))
+    fun open(link: MalLink, backdrop: String?) = nav.push(Screen.MalPage(link.malId, backdrop ?: link.picture, toShow = true))
 
     val sections = buildList {
         add(Section("head") {
             Head(
                 page, memory,
+                onShow = page.imdbId?.takeIf { toShow }?.let { id -> { nav.push(Screen.Details(if (page.isMovie) "movie" else "series", id, page.videoId)) } },
                 onEdit = { dialog = MalDialog.Edit },
                 onTrailer = { dialog = MalDialog.Video(Trailer(page.videos.map { it.url })) },
                 onPhone = { dialog = MalDialog.Qr("Open on your phone", page.url, "Scan this with your phone to open the page on MyAnimeList.") },
-                onButtons = {
-                    // With the whole synopsis open, the buttons may be below the screen.
-                    scope.launch {
-                        val layout = list.layoutInfo
-                        val head = layout.visibleItemsInfo.firstOrNull { it.index == 0 } ?: return@launch
-                        list.animateScrollToItem(0, (head.size + layout.afterContentPadding - layout.viewportEndOffset).coerceAtLeast(0))
-                    }
-                },
-                onSynopsis = { scope.launch { list.animateScrollToItem(0) } },
+                // With the whole synopsis open, the buttons may be below the screen.
+                onButtons = { scroll.toEnd("head", padding) },
+                onSynopsis = { scroll.toTop("head") },
             )
         })
         if (people != null && people.characters.isNotEmpty()) add(Section("characters") {
@@ -280,17 +288,38 @@ private fun Page(page: MalPage, people: People?, background: String?, onEntry: (
         })
     }
 
+    // The page opens with what is on the screen, and the rest follows one by one; all of it at once when coming back.
+    var built by rememberSaveable { mutableIntStateOf(2) }
+    LaunchedEffect(Unit) {
+        if (built > 2) return@LaunchedEffect
+        delay(250)
+        while (built < 12) {
+            built++
+            delay(50)
+        }
+    }
+
     Row(Modifier.fillMaxSize()) {
         Side(page, memory)
         CompositionLocalProvider(LocalBringIntoViewSpec provides NoScroll) {
-            LazyColumn(Modifier.weight(1f), list, contentPadding = PaddingValues(top = 32.dp, bottom = 36.dp), verticalArrangement = Arrangement.spacedBy(26.dp)) {
-                itemsIndexed(sections, key = { _, section -> section.key }) { index, section ->
-                    Box(Modifier.fillMaxWidth().onFocusChanged { if (it.hasFocus && index > 0) scope.launch { list.animateScrollToItem(index) } }) { section.content() }
+            Column(Modifier.weight(1f).verticalScroll(scroll.state).padding(top = TOP - ROOM, bottom = BOTTOM - ROOM), Arrangement.spacedBy(26.dp - ROOM * 2)) {
+                sections.take(built).forEachIndexed { index, section ->
+                    key(section.key) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(scroll.section(section.key))
+                                .onFocusChanged { if (it.hasFocus && index > 0) scroll.toTop(section.key) }
+                                // Drawn once into a picture of its own, so that moving the page doesn't draw every card and text again.
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .padding(vertical = ROOM),
+                        ) { section.content() }
+                    }
                 }
             }
         }
     }
-    memory.Restore(ready = true) { list.scrollToItem(0) }
+    memory.Restore(ready = true) { scroll.state.scrollTo(0) }
 
     when (val open = dialog) {
         MalDialog.Edit -> EditDialog(page, onSaved = { onEntry(it); dialog = null }, onDismiss = { dialog = null })
@@ -308,7 +337,7 @@ private fun Side(page: MalPage, memory: FocusMemory) {
     val pictures = page.pictures
     Column(Modifier.padding(start = 45.dp, top = 32.dp).width(200.dp)) {
         MalCard(onClick = { if (pictures.isNotEmpty()) index = (index + 1) % pictures.size }, modifier = Modifier.focusMemory(memory, "picture", false), scale = 1.02f) {
-            PosterImage(pictures.getOrNull(index), Modifier.fillMaxWidth().aspectRatio(0.7f))
+            PosterImage(pictures.getOrNull(index), Modifier.fillMaxWidth().aspectRatio(0.7f).clip(PanelShape))
         }
         if (pictures.size > 1) {
             Row(Modifier.fillMaxWidth().padding(top = 7.dp), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
@@ -350,7 +379,7 @@ private fun Side(page: MalPage, memory: FocusMemory) {
 }
 
 @Composable
-private fun Head(page: MalPage, memory: FocusMemory, onEdit: () -> Unit, onTrailer: () -> Unit, onPhone: () -> Unit, onButtons: () -> Unit, onSynopsis: () -> Unit) {
+private fun Head(page: MalPage, memory: FocusMemory, onShow: (() -> Unit)?, onEdit: () -> Unit, onTrailer: () -> Unit, onPhone: () -> Unit, onButtons: () -> Unit, onSynopsis: () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val firstButton = remember { FocusRequester() }
     Column(Modifier.padding(start = START, end = END)) {
@@ -387,23 +416,48 @@ private fun Head(page: MalPage, memory: FocusMemory, onEdit: () -> Unit, onTrail
         }
         Row(Modifier.padding(top = 8.dp).onFocusChanged { if (it.hasFocus) onButtons() }, Arrangement.spacedBy(8.dp)) {
             val listed = page.entry != null
-            ChipButton(if (listed) "Edit my list" else "Add to my list", onEdit, Modifier.focusRequester(firstButton).focusMemory(memory, "edit", true), if (listed) Icons.Outlined.Edit else Icons.Filled.Add)
-            if (page.videos.isNotEmpty()) ChipButton("Trailer", onTrailer, Modifier.focusMemory(memory, "trailer", false), Icons.Filled.PlayArrow)
-            ChipButton("Open on phone (QR code)", onPhone, Modifier.focusMemory(memory, "phone", false))
+            SectionButton(if (listed) "Edit my list" else "Add to my list", onEdit, Modifier.focusRequester(firstButton).focusMemory(memory, "edit", true), if (listed) Icons.Outlined.Edit else Icons.Filled.Add)
+            if (page.videos.isNotEmpty()) SectionButton("Trailer", onTrailer, Modifier.focusMemory(memory, "trailer", false), Icons.Filled.PlayArrow)
+            if (onShow != null) SectionButton(if (page.isMovie) "Go to film" else "Go to show", onShow, Modifier.focusMemory(memory, "show", false))
+            SectionButton("Open on phone (QR code)", onPhone, Modifier.focusMemory(memory, "phone", false))
         }
     }
 }
 
+/**
+ * Grows while focused, at once: an animation would draw the whole section again on every frame, just while the page moves.
+ */
+@Composable
+private fun Modifier.growOnFocus(scale: Float): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.isFocused }.graphicsLayer {
+        scaleX = if (focused) scale else 1f
+        scaleY = scaleX
+    }
+}
+
+/** A button that fits on the sections' pictures. */
+@Composable
+private fun SectionButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) =
+    ChipButton(text, onClick, Modifier.growOnFocus(1.05f).then(modifier), icon, focusedScale = 1f)
+
 /** A card or panel with a white border when focused. */
 @Composable
 private fun MalCard(onClick: () -> Unit, modifier: Modifier = Modifier, scale: Float = 1f, color: Color = Color.Transparent, content: @Composable () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(PanelShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = scale),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, Palette.focusBorder), shape = PanelShape)),
-        colors = ClickableSurfaceDefaults.colors(color, Palette.text, color, Palette.text),
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier
+            .growOnFocus(scale)
+            .onFocusChanged { focused = it.isFocused }
+            .background(color, PanelShape)
+            .drawWithContent {
+                drawContent()
+                if (focused) {
+                    val line = 2.dp.toPx()
+                    drawRoundRect(Palette.focusBorder, Offset(line / 2, line / 2), Size(size.width - line, size.height - line), CornerRadius(10.dp.toPx() - line / 2), Stroke(line))
+                }
+            }
+            .clickable(interactionSource = null, indication = null, onClick = onClick),
     ) { content() }
 }
 
@@ -437,8 +491,8 @@ private fun <T> CardRow(title: String, note: String?, items: List<T>, memory: Fo
  * Crops a card's picture and draws its round corners, and the shade behind a name, into it once. Clipping and blending
  * them for dozens of cards on every frame is slow on the TV.
  */
-private class CardArt(private val name: String, private val width: Int, private val height: Int, private val shade: Boolean) : coil3.transform.Transformation() {
-    override val cacheKey = "card-$name-1"
+internal class CardArt(private val name: String, private val width: Int, private val height: Int, private val shadeFrom: Float? = null) : coil3.transform.Transformation() {
+    override val cacheKey = "card-$name-$width-2"
 
     override suspend fun transform(input: Bitmap, size: coil3.size.Size): Bitmap {
         val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -446,32 +500,38 @@ private class CardArt(private val name: String, private val width: Int, private 
         val scale = maxOf(width.toFloat() / input.width, height.toFloat() / input.height)
         val picture = BitmapShader(input, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         // Faces are in the upper part of a portrait.
-        val top = if (shade) 0f else (height - input.height * scale) / 2
+        val top = if (shadeFrom != null) 0f else (height - input.height * scale) / 2
         picture.setLocalMatrix(Matrix().apply { setScale(scale, scale); postTranslate((width - input.width * scale) / 2, top) })
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val corner = 20f
         fun draw(shader: Shader) = canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), corner, corner, paint.apply { this.shader = shader })
         draw(picture)
-        if (shade) draw(LinearGradient(0f, height * 0.72f, 0f, height.toFloat(), 0, 0xE6000000.toInt(), Shader.TileMode.CLAMP))
-        return output
+        if (shadeFrom != null) draw(LinearGradient(0f, height * shadeFrom, 0f, height.toFloat(), 0, 0xE6000000.toInt(), Shader.TileMode.CLAMP))
+        return output.forScreen()
     }
 }
 
+/** Hands the picture to the graphics chip now, in the background, instead of when it first scrolls into view. */
+private fun Bitmap.forScreen(): Bitmap = copy(Bitmap.Config.HARDWARE, false) ?: this
+
 // Twice the size in dp: the TV's interface is 1920 pixels wide.
-private val PersonArt = CardArt("person", 172, 228, shade = true)
-private val VideoArt = CardArt("video", 380, 214, shade = false)
-private val AnimeArt = CardArt("anime", 208, 297, shade = false)
+private val PersonArt = CardArt("person", 172, 228, shadeFrom = 0.72f)
+private val VideoArt = CardArt("video", 380, 214)
+private val AnimeArt = CardArt("anime", 208, 297)
 
 @Composable
-private fun CardPicture(url: String?, art: CardArt, modifier: Modifier) {
+internal fun CardPicture(url: String?, art: CardArt, modifier: Modifier) {
     val context = LocalContext.current
     var loaded by remember(url) { mutableStateOf(false) }
-    AsyncImage(
-        model = remember(url) { ImageRequest.Builder(context).data(url).transformations(art).crossfade(150).build() },
-        contentDescription = null,
-        onSuccess = { loaded = true },
-        modifier = if (loaded) modifier else modifier.background(Palette.surface, PanelShape),
-    )
+    // A picture of another size starts anew; the old one would stay, stretched.
+    key(art) {
+        AsyncImage(
+            model = remember(url) { ImageRequest.Builder(context).data(url).transformations(art).crossfade(150).build() },
+            contentDescription = null,
+            onSuccess = { loaded = true },
+            modifier = if (loaded) modifier else modifier.background(Palette.surface, PanelShape),
+        )
+    }
 }
 
 /** The page's backdrop, darkened once instead of on every frame, and opaque so that nothing is blended below it. */
@@ -497,7 +557,7 @@ private object PageArt : coil3.transform.Transformation() {
         paint.shader = LinearGradient(0f, HEIGHT * 0.5f, 0f, HEIGHT.toFloat(), clear, solid, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paint)
         output.setHasAlpha(false)
-        return output
+        return output.forScreen()
     }
 }
 
@@ -594,8 +654,8 @@ private fun Discussions(page: MalPage, memory: FocusMemory, onOpen: (title: Stri
         }
         Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(8.dp)) {
             // MAL accepts any name between the ID and the page.
-            ChipButton("All discussions", { onOpen("Discussions", "${page.url}/_/forum") }, Modifier.focusMemory(memory, "forum", false))
-            ChipButton("Reviews", { onOpen("Reviews", "${page.url}/_/reviews") }, Modifier.focusMemory(memory, "reviews", false))
+            SectionButton("All discussions", { onOpen("Discussions", "${page.url}/_/forum") }, Modifier.focusMemory(memory, "forum", false))
+            SectionButton("Reviews", { onOpen("Reviews", "${page.url}/_/reviews") }, Modifier.focusMemory(memory, "reviews", false))
         }
     }
 }

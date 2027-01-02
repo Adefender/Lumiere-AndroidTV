@@ -73,6 +73,11 @@ data class MalPage(
     val statistics: List<Pair<MalStatus, Int>>,
     val topics: List<MalTopic>,
     val entry: MalListEntry?,
+    /** The show or film in the app, or null when it has none yet. */
+    val imdbId: String?,
+    /** The first of its episodes there, when that is known. */
+    val videoId: String?,
+    val isMovie: Boolean,
 )
 
 data class Person(val name: String, val picture: String?)
@@ -109,6 +114,7 @@ object MalPages {
         if (body.length() == 0) return@attempt entry
         val saved = parseEntry(request("$source/anime/$malId.json", body).optJSONObject("list")) ?: throw IOException("MyAnimeList gave no answer.")
         pages.computeIfPresent(malId) { _, page -> page.copy(entry = saved) }
+        MalSeasons.changed(malId, saved)
         saved
     }
 
@@ -132,7 +138,7 @@ object MalPages {
             .also { people[malId] = it }
     }.getOrNull()
 
-    private suspend fun <T> attempt(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
+    internal suspend fun <T> attempt(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
         try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -146,7 +152,7 @@ object MalPages {
 
     class MalError(message: String) : IOException(message)
 
-    private fun request(url: String, body: JSONObject? = null): JSONObject {
+    internal fun request(url: String, body: JSONObject? = null): JSONObject {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
@@ -169,10 +175,10 @@ object MalPages {
 
     // Reading the answers
 
-    private fun JSONObject.text(name: String): String? = if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
-    private fun JSONObject.int(name: String): Int? = (opt(name) as? Number)?.toInt()
-    private fun <T> JSONArray?.map(read: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(read)
-    private fun JSONObject.texts(name: String): List<String> = optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+    internal fun JSONObject.text(name: String): String? = if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
+    internal fun JSONObject.int(name: String): Int? = (opt(name) as? Number)?.toInt()
+    internal fun <T> JSONArray?.map(read: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(read)
+    internal fun JSONObject.texts(name: String): List<String> = optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
 
     fun parseEntry(entry: JSONObject?): MalListEntry? {
         val status = MalStatus.entries.firstOrNull { it.key == entry?.text("status") } ?: return null
@@ -227,6 +233,9 @@ object MalPages {
             statistics = if (statistics == null || statistics.length() == 0) emptyList() else MalStatus.entries.map { it to statistics.optInt(it.key) },
             topics = page.optJSONArray("discussions").map { MalTopic(it.getInt("id"), it.getString("title"), it.optInt("posts"), it.text("lastPostAt")?.let { at -> day(at.take(10)) }) },
             entry = parseEntry(page.optJSONObject("list")),
+            imdbId = page.text("imdbId"),
+            videoId = page.int("imdbSeason")?.let { "${page.text("imdbId")}:$it:${page.optInt("imdbOffset") + 1}" }.takeIf { page.text("imdbId") != null },
+            isMovie = page.text("type") == "movie",
         )
     }
 

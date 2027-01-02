@@ -36,6 +36,7 @@ import com.stremio.core.Field
 import io.betterstremio.tv.core.AccountSync
 import io.betterstremio.tv.core.LibItem
 import io.betterstremio.tv.core.LibraryStore
+import io.betterstremio.tv.core.MalProgress
 import io.betterstremio.tv.core.RowShape
 import io.betterstremio.tv.core.StremioCore
 import java.text.Normalizer
@@ -75,6 +76,20 @@ private val nameOrder = compareBy<LibItem, String>(String.CASE_INSENSITIVE_ORDER
 
 @Composable
 fun LibraryScreen() {
+    val source by MalProgress.source.collectAsState()
+    var seasons by rememberSaveable { mutableStateOf(false) }
+    // The other page's tab takes over the focus.
+    var switched by remember { mutableStateOf(false) }
+    val from = source
+    val tabs: @Composable (Modifier) -> Unit = { selected ->
+        LibraryTabs(seasons, onSelect = { switched = true; seasons = it }, modifier = { if (it) selected else Modifier })
+    }
+    if (from != null && seasons) SeasonsView(from, switched, tabs) else OwnLibrary(switched, tabs.takeIf { from != null })
+}
+
+/** [tabs] are there when the MAL add-on is. */
+@Composable
+private fun OwnLibrary(switched: Boolean, tabs: (@Composable (Modifier) -> Unit)?) {
     val nav = navigator()
     val context = LocalContext.current
     val prefs by AccountSync.prefs.collectAsState()
@@ -123,12 +138,18 @@ fun LibraryScreen() {
             )
     }
 
-    focusMemory.Restore(shown.isNotEmpty())
+    focusMemory.Restore(shown.isNotEmpty() || switched)
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(start = 48.dp, top = 28.dp)) {
+            if (tabs != null) {
+                tabs(Modifier.focusMemory(focusMemory, "tab", switched))
+                Spacer(Modifier.height(12.dp))
+            }
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PageTitle("Library")
-                Spacer(Modifier.width(12.dp))
+                if (tabs == null) {
+                    PageTitle("Library")
+                    Spacer(Modifier.width(12.dp))
+                }
                 ChipButton(if (query.isBlank()) "Search" else "“$query”", onClick = { searching = true }, icon = Icons.Outlined.Search)
                 ChipButton(TYPES.first { it.first == type }.second, onClick = { menu = "type" }, icon = Icons.Outlined.FilterList)
                 ChipButton(SORTS.first { it.first == sort }.second, onClick = { menu = "sort" }, icon = Icons.Outlined.Sort)
@@ -160,7 +181,7 @@ fun LibraryScreen() {
                         )
                         TileCard(
                             tile, 126.dp, RowShape.POSTER, onClick = { nav.push(Screen.Details(item.type, item.id, item.videoId)) }, showTitle = true,
-                            modifier = Modifier.focusMemory(focusMemory, item.id, item == shown.first()),
+                            modifier = Modifier.focusMemory(focusMemory, item.id, !switched && item == shown.first()),
                         )
                     }
                 }

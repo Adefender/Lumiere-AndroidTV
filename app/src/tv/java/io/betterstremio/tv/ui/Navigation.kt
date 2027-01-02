@@ -24,7 +24,12 @@ sealed interface Screen {
     ) : Screen
 
     /** An anime's MyAnimeList page. */
-    data class MalPage(val malId: Int, val background: String? = null) : Screen
+    data class MalPage(
+        val malId: Int,
+        val background: String? = null,
+        /** Offer the way to the show, when it wasn't opened from there. */
+        val toShow: Boolean = false,
+    ) : Screen
 
     data object SubtitleStyle : Screen
     data object CustomizeHome : Screen

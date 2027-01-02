@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,6 +77,7 @@ fun RailScaffold(tab: Tab?, content: @Composable () -> Unit) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val contentFocus = remember { FocusRequester() }
     val entryFocus = remember { FocusRequester() }
+    val contentFocused = rememberFocusFlag()
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -114,12 +116,14 @@ fun RailScaffold(tab: Tab?, content: @Composable () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(start = 72.dp)
-                .focusRequester(contentFocus),
+                .focusRequester(contentFocus)
+                .onFocusChanged { contentFocused.value = it.hasFocus },
         ) {
             content()
         }
     }
-    LaunchedEffect(tab) { if (tab != null) runCatching { contentFocus.requestFocus() } }
+    // A page that has given the focus back to where it was keeps it there.
+    LaunchedEffect(tab) { if (tab != null && !contentFocused.value) runCatching { contentFocus.requestFocus() } }
 }
 
 @Composable
